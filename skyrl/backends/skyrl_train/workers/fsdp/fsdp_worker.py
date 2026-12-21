@@ -158,9 +158,15 @@ class FSDPPolicyWorkerBase(PolicyWorkerBase):
         model_config = AutoConfig.from_pretrained(model_path, trust_remote_code=True)
         is_multimodal = hasattr(model_config, "vision_config") and model_config.vision_config is not None
         self._is_multimodal_lm_only = self.cfg.policy.language_model_only and is_multimodal
-        use_meta = should_use_meta_init(
-            use_meta_tensor=not model_config.tie_word_embeddings, mesh=self.strategy.device_mesh
-        )
+        if getattr(model_config, "model_type", None) == "muse_glimmer":
+            # The text-only Glimmer class already keeps the checkpoint's ``model.language_model.*``
+            # names, which vLLM's Glimmer mapper loads directly; adding a prefix would break them.
+            self._is_multimodal_lm_only = False
+        tie_word_embeddings = model_config.tie_word_embeddings
+        if getattr(model_config, "model_type", None) == "muse_glimmer":
+            # The composite config inherits PretrainedConfig's default (True); the text model is untied.
+            tie_word_embeddings = model_config.get_text_config().tie_word_embeddings
+        use_meta = should_use_meta_init(use_meta_tensor=not tie_word_embeddings, mesh=self.strategy.device_mesh)
 
         wrapped_model = HFModelWrapper(
             model_path,

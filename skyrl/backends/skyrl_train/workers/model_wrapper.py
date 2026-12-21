@@ -37,6 +37,17 @@ from skyrl.backends.skyrl_train.utils.torch_utils import (
 )
 
 
+def _register_custom_causal_lms() -> None:
+    """Register text-only CausalLM classes for multimodal architectures transformers maps only as VLMs."""
+    try:
+        from skyrl.backends.skyrl_train.models import muse_glimmer_text  # noqa: F401
+    except ImportError:  # transformers without muse_glimmer
+        pass
+
+
+_register_custom_causal_lms()
+
+
 class HFModelWrapper(nn.Module):
     """
     Base class for wrapped HF models in reinforcement learning.
@@ -334,6 +345,17 @@ class HFModelWrapper(nn.Module):
                 position_ids=None,
                 **vlm_kwargs,
             )
+        elif getattr(self.model, "skyrl_fused_logprobs", False):
+            # Chunked log-probs from hidden states; the full-vocab logits are never materialized.
+            fused_mask = None if self.remove_microbatch_padding else attention_mask_fwd
+            output = self.model(
+                sequences_fwd,
+                attention_mask=fused_mask,
+                position_ids=position_ids_fwd,
+                skyrl_labels=sequences_rolled,
+                skyrl_temperature=temperature,
+                skyrl_compute_entropy=compute_entropy,
+            )
         # NOTE (sumanthrh): Once we have position_ids, we don't need attention mask with flash attention.
         elif self.remove_microbatch_padding and self.attn_implementation == "flash_attention_2":
             # NOTE (sumanthrh): Don't use attention mask. position_ids is enough.
@@ -342,15 +364,20 @@ class HFModelWrapper(nn.Module):
         else:
             output = self.model(sequences_fwd, attention_mask=attention_mask_fwd, position_ids=position_ids_fwd)
 
-        logits_BSV = output["logits"]
-        logits_BSV.div_(temperature)
+        fused = "log_probs" in output
+        if fused:
+            logits_BSV = None
+            log_probs = output["log_probs"]
+        else:
+            logits_BSV = output["logits"]
+            logits_BSV.div_(temperature)
 
-        # NOTE: this is slightly inaccurate with sample packing because last token from nth seq -> first token of n+1th seq loss is added.
-        log_probs = logprobs_from_logits(
-            logits_BSV,
-            sequences_rolled,
-            inplace_backward=True,
-        )
+            # NOTE: this is slightly inaccurate with sample packing because last token from nth seq -> first token of n+1th seq loss is added.
+            log_probs = logprobs_from_logits(
+                logits_BSV,
+                sequences_rolled,
+                inplace_backward=True,
+            )
 
         # gather output if sp > 1
         if self.sequence_parallel_size > 1:
@@ -376,12 +403,18 @@ class HFModelWrapper(nn.Module):
                 # Use attention_mask_fwd which may be sliced (if sequence_parallel_size > 1) or full
                 entropy_mask = attention_mask_fwd
 
-            entropy_BS = self.chunked_entropy_from_logits_fn(
-                logits_BSV,
-                requires_grad=entropy_requires_grad,
-                attention_mask=entropy_mask,
-                chunk_size=self.logprobs_chunk_size,
-            )
+            if fused:
+                # Computed without grad inside the chunked head (entropy is a metric here).
+                entropy_BS = output["entropy"]
+                if entropy_mask is not None:
+                    entropy_BS = entropy_BS * entropy_mask
+            else:
+                entropy_BS = self.chunked_entropy_from_logits_fn(
+                    logits_BSV,
+                    requires_grad=entropy_requires_grad,
+                    attention_mask=entropy_mask,
+                    chunk_size=self.logprobs_chunk_size,
+                )
 
             if self.sequence_parallel_size > 1:
                 dim = entropy_BS.ndim - 1
