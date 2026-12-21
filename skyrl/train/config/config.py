@@ -967,6 +967,14 @@ class AlgorithmConfig(BaseConfig):
     Only used when ``zero_variance_filter=True``. Defaults to 1e-6 so float (LLM-judge) rewards that are
     effectively identical are still treated as zero-variance; this is a no-op for integer rewards (e.g.
     0/1) where the spread is either 0 or >= 1. Set to 0.0 for exact equality."""
+    group_filter_pass_rate_low: Optional[float] = None
+    """Async ``sample_full_batch`` band filter: drop a group whose pass rate (fraction of live
+    trajectories with sequence reward >= ``group_filter_pass_threshold``) is below this value.
+    When either band bound is set it replaces the zero-variance test."""
+    group_filter_pass_rate_high: Optional[float] = None
+    """Drop a group whose pass rate is above this value (see ``group_filter_pass_rate_low``)."""
+    group_filter_pass_threshold: float = 0.5
+    """Sequence reward at or above which a trajectory counts as a pass for the band filter."""
     lambd: float = 1.0
     """Lambda parameter for GAE."""
     gamma: float = 1.0

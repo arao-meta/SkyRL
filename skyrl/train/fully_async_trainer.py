@@ -379,7 +379,11 @@ class FullyAsyncRayPPOTrainer(RayPPOTrainer):
         assert (
             self.cfg.trainer.algorithm.dynamic_sampling.type is None
         ), "dynamic sampling is not supported for fully async training yet."
-        if self.sample_full_batch:
+        band_filter = (
+            getattr(self.cfg.trainer.algorithm, "group_filter_pass_rate_low", None) is not None
+            or getattr(self.cfg.trainer.algorithm, "group_filter_pass_rate_high", None) is not None
+        )
+        if self.sample_full_batch and not band_filter:
             assert self.cfg.trainer.algorithm.zero_variance_filter, (
                 "trainer.fully_async.sample_full_batch=True requires trainer.algorithm.zero_variance_filter=True "
                 "(it is the async-native equivalent of dynamic_sampling='filter')."
@@ -860,11 +864,26 @@ class FullyAsyncRayPPOTrainer(RayPPOTrainer):
             seq_rewards = [float(sum(r)) for r in rewards]
         else:
             seq_rewards = rewards
+        algorithm = self.cfg.trainer.algorithm
+        low = getattr(algorithm, "group_filter_pass_rate_low", None)
+        high = getattr(algorithm, "group_filter_pass_rate_high", None)
+        if low is not None or high is not None:
+            masks = group.generator_output["loss_masks"]
+            live = [r for r, m in zip(seq_rewards, masks) if sum(m) > 0] if masks is not None else list(seq_rewards)
+            if len(live) <= 1:
+                return True
+            threshold = float(getattr(algorithm, "group_filter_pass_threshold", 0.5))
+            pass_rate = sum(1 for r in live if float(r) >= threshold) / len(live)
+            if low is not None and pass_rate < float(low):
+                return False
+            if high is not None and pass_rate > float(high):
+                return False
+            return True
         kept_indices = zero_variance_filter(
             seq_rewards,
             [group.uid] * len(seq_rewards),
             loss_masks=group.generator_output["loss_masks"],
-            tol=self.cfg.trainer.algorithm.zero_variance_filter_tol,
+            tol=algorithm.zero_variance_filter_tol,
         )
         return len(kept_indices) > 0
 
