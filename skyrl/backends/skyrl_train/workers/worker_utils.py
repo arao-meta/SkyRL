@@ -30,6 +30,17 @@ MINIBATCH_ROLLOUT_LOGPROB_DIFF_MIN_KEY = f"{MINIBATCH_ROLLOUT_LOGPROB_DIFF_PREFI
 MINIBATCH_ROLLOUT_LOGPROB_DIFF_STD_KEY = f"{MINIBATCH_ROLLOUT_LOGPROB_DIFF_PREFIX}_std"
 
 
+def config_ties_word_embeddings(config) -> bool:
+    """Whether the model ties input and output embeddings.
+
+    Some composite (VLM) configs, e.g. Muse Glimmer, keep the flag only on their text config.
+    """
+    if hasattr(config, "tie_word_embeddings"):
+        return bool(config.tie_word_embeddings)
+    text = config.get_text_config() if hasattr(config, "get_text_config") else None
+    return bool(getattr(text, "tie_word_embeddings", False))
+
+
 def get_inference_weight_prefix(is_multimodal_lm_only: bool) -> str:
     """Return the enclosing inference-model prefix omitted by language-only loading.
 

@@ -47,6 +47,13 @@ else:
     fully_shard, MixedPrecisionPolicy, FSDPModule, CPUOffloadPolicy = None, None, None, None
 
 
+
+def _ties_word_embeddings(config) -> bool:
+    if hasattr(config, "tie_word_embeddings"):
+        return bool(config.tie_word_embeddings)
+    text = config.get_text_config() if hasattr(config, "get_text_config") else None
+    return bool(getattr(text, "tie_word_embeddings", False))
+
 def init_fn(x: torch.nn.Module):
     if torch.distributed.get_rank() != 0:
         x = x.to_empty(device=torch.cuda.current_device(), recurse=False)
@@ -226,7 +233,7 @@ def apply_fsdp2(model, fsdp_kwargs, config: Union[FSDPConfig, DictConfig]):
     modules = []
     for name, module in model.named_modules():
         if module.__class__.__name__ in fsdp_transformer_layer_cls_to_wrap or (
-            isinstance(module, nn.Embedding) and not model.config.tie_word_embeddings
+            isinstance(module, nn.Embedding) and not _ties_word_embeddings(model.config)
         ):
             modules.append(module)
 
