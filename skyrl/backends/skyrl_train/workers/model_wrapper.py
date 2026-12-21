@@ -37,15 +37,17 @@ from skyrl.backends.skyrl_train.utils.torch_utils import (
 )
 
 
-def _register_custom_causal_lms() -> None:
-    """Register text-only CausalLM classes for multimodal architectures transformers maps only as VLMs."""
-    try:
-        from skyrl.backends.skyrl_train.models import muse_glimmer_text  # noqa: F401
-    except ImportError:  # transformers without muse_glimmer
-        pass
+def _text_only_causal_lm_class(model_config):
+    """Text-only CausalLM class for multimodal architectures transformers maps only as VLMs.
 
+    transformers silently ignores ``AutoModelForCausalLM.register`` for its native config classes, so
+    the class is selected here instead of through the auto mapping.
+    """
+    if getattr(model_config, "model_type", None) == "muse_glimmer":
+        from skyrl.backends.skyrl_train.models.muse_glimmer_text import MuseGlimmerTextOnlyForCausalLM
 
-_register_custom_causal_lms()
+        return MuseGlimmerTextOnlyForCausalLM
+    return None
 
 
 class HFModelWrapper(nn.Module):
@@ -131,7 +133,11 @@ class HFModelWrapper(nn.Module):
 
             model_config = AutoConfig.from_pretrained(pretrain_or_model, trust_remote_code=True, **model_config_kwargs)
 
-            if language_model_only:
+            text_only_class = _text_only_causal_lm_class(model_config) if language_model_only else None
+            if text_only_class is not None:
+                logger.info(f"[VLM] language_model_only=True, using {text_only_class.__name__}")
+                model_class = text_only_class
+            elif language_model_only:
                 logger.info("[VLM] language_model_only=True, skipping vision encoder initialization")
             else:
                 self.is_vlm = (
@@ -149,7 +155,10 @@ class HFModelWrapper(nn.Module):
 
             if meta_init:
                 with torch.device("meta"):
-                    self.model = model_class.from_config(model_config, trust_remote_code=True)
+                    if text_only_class is not None:
+                        self.model = model_class._from_config(model_config)
+                    else:
+                        self.model = model_class.from_config(model_config, trust_remote_code=True)
                 target_dtype = torch.bfloat16 if bf16 else torch.float32
                 # Cast just params + persistent buffers to the target dtype;
                 # leave non-persistent buffers at their init dtype. For example, transformers

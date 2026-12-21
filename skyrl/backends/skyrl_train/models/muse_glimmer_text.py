@@ -18,7 +18,6 @@ from typing import Optional
 import torch
 import torch.nn as nn
 from torch.utils.checkpoint import checkpoint
-from transformers import AutoModelForCausalLM, PreTrainedModel
 from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.models.muse_glimmer.configuration_muse_glimmer import MuseGlimmerConfig
 from transformers.models.muse_glimmer.modeling_muse_glimmer import (
@@ -149,12 +148,3 @@ class MuseGlimmerTextOnlyForCausalLM(MuseGlimmerPreTrainedModel):
         return self.lm_head(hidden, labels=skyrl_labels, multiplier=multiplier, cap=cap,
                             temperature=skyrl_temperature, compute_entropy=skyrl_compute_entropy)
 
-
-def register() -> None:
-    try:
-        AutoModelForCausalLM.register(MuseGlimmerConfig, MuseGlimmerTextOnlyForCausalLM)
-    except ValueError:
-        pass  # already registered
-
-
-register()
