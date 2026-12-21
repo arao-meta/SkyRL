@@ -17,6 +17,7 @@ trainer-send engines; that migration also retires ``WeightTransferStrategy``,
 rather than a copy of the transfer itself.
 """
 
+import os
 from collections.abc import Callable, Iterator
 from typing import TYPE_CHECKING, Any, Optional, Tuple
 
@@ -43,7 +44,58 @@ def nccl_trainer_init(init_info: Any) -> "PyNcclCommunicator":
     # .claude/docs/weight_sync.md), so this module stays importable without it.
     from vllm.distributed.weight_transfer.nccl_common import trainer_init
 
-    return trainer_init(init_info)
+    if os.environ.get("SKYRL_WEIGHT_SYNC_NCCL_SOCKET") != "1":
+        return trainer_init(init_info)
+    # Rail-only RDMA fabrics (e.g. Daytona multi-node: GPU i only reaches GPU i on other
+    # nodes) cannot carry an uneven group such as trainer rank 0 + N engine GPUs. Run this
+    # one communicator over TCP sockets on a private copy of libnccl: a separate library
+    # instance reads NCCL_IB_DISABLE at its own init, so the trainer's FSDP communicators
+    # (the already-loaded instance) keep RDMA. Engines must also disable IB for this group.
+    saved = {key: os.environ.get(key) for key in ("VLLM_NCCL_SO_PATH", "NCCL_IB_DISABLE")}
+    os.environ["VLLM_NCCL_SO_PATH"] = _private_nccl_copy()
+    os.environ["NCCL_IB_DISABLE"] = "1"
+    try:
+        return trainer_init(init_info)
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def _private_nccl_copy() -> str:
+    """Path to a private copy of the libnccl that torch loaded (distinct inode, own globals)."""
+    import ctypes
+    import shutil
+    import tempfile
+
+    import torch  # noqa: F401  (ensures torch's libnccl is loaded)
+
+    source = None
+    with open("/proc/self/maps") as maps:
+        for line in maps:
+            path = line.strip().split(" ")[-1]
+            if os.path.basename(path).startswith("libnccl.so"):
+                source = path
+                break
+    if source is None:
+        ctypes.CDLL("libnccl.so.2")
+        with open("/proc/self/maps") as maps:
+            source = next(
+                (line.strip().split(" ")[-1] for line in maps if "libnccl.so" in os.path.basename(line.strip())),
+                None,
+            )
+    if source is None:
+        raise RuntimeError("cannot locate the loaded libnccl to copy for socket weight sync")
+    target_dir = os.path.join(tempfile.gettempdir(), f"skyrl_wsync_nccl_{os.getuid()}")
+    os.makedirs(target_dir, exist_ok=True)
+    target = os.path.join(target_dir, "libnccl_wsync.so.2")
+    if not os.path.exists(target) or os.path.getsize(target) != os.path.getsize(source):
+        tmp = f"{target}.{os.getpid()}.tmp"
+        shutil.copyfile(source, tmp)
+        os.replace(tmp, target)
+    return target
 
 
 def nccl_trainer_send_weights(
