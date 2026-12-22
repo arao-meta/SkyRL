@@ -45,6 +45,11 @@ def build_engine_runtime_env(
     env_vars: Dict[str, str] = {}
     if use_expandable_segments:
         env_vars["PYTORCH_CUDA_ALLOC_CONF"] = _alloc_conf_with_expandable_segments()
+    if os.environ.get("SKYRL_WEIGHT_SYNC_NCCL_SOCKET") == "1":
+        # The trainer's weight-sync communicator runs over sockets (rail-only fabrics):
+        # the engine end must match, wherever Ray places the engine. TP=1 engines have
+        # no other NCCL traffic.
+        env_vars["NCCL_IB_DISABLE"] = "1"
     if extra_env_vars:
         env_vars.update(extra_env_vars)
     if not env_vars:
