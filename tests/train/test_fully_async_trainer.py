@@ -342,6 +342,22 @@ def test_reprefix_metrics():
     }
 
 
+def test_should_keep_group_pass_rate_band():
+    keep = FullyAsyncRayPPOTrainer._should_keep_group
+    algo = SimpleNamespace(group_filter_pass_rate_low=0.05, group_filter_pass_rate_high=0.9,
+                           group_filter_pass_threshold=0.5, zero_variance_filter_tol=1e-6)
+    trainer = SimpleNamespace(cfg=SimpleNamespace(trainer=SimpleNamespace(algorithm=algo)))
+    live = [[1]] * 4
+    assert keep(trainer, _group([1.0, 0.0, 0.0, 0.0], live))
+    assert not keep(trainer, _group([0.0] * 4, live))
+    assert not keep(trainer, _group([1.0] * 4, live))
+    # Rollouts that failed before the policy acted are masked; a group without two live
+    # rollouts has no baseline and is dropped.
+    assert not keep(trainer, _group([0.0] * 4, [[0]] * 4))
+    assert not keep(trainer, _group([1.0, 0.0, 0.0, 0.0], [[1], [0], [0], [0]]))
+    assert keep(trainer, _group([1.0, 0.0, 0.0, 0.0], [[1], [1], [0], [0]]))
+
+
 def test_should_keep_group_token_level_rewards():
     """Token-level rewards are collapsed to per-trajectory sequence rewards for the variance check."""
     keep = FullyAsyncRayPPOTrainer._should_keep_group

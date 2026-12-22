@@ -871,14 +871,18 @@ class FullyAsyncRayPPOTrainer(RayPPOTrainer):
             masks = group.generator_output["loss_masks"]
             live = [r for r, m in zip(seq_rewards, masks) if sum(m) > 0] if masks is not None else list(seq_rewards)
             if len(live) <= 1:
-                return True
+                # No group baseline is possible (every advantage is zero): with the band filter
+                # on, such groups (e.g. all rollouts failed before the policy acted) are dropped.
+                logger.info(f"group filter: drop uid={group.uid} live={len(live)}/{len(seq_rewards)}")
+                return False
             threshold = float(getattr(algorithm, "group_filter_pass_threshold", 0.5))
             pass_rate = sum(1 for r in live if float(r) >= threshold) / len(live)
-            if low is not None and pass_rate < float(low):
-                return False
-            if high is not None and pass_rate > float(high):
-                return False
-            return True
+            keep = not ((low is not None and pass_rate < float(low)) or (high is not None and pass_rate > float(high)))
+            logger.info(
+                f"group filter: {'keep' if keep else 'drop'} uid={group.uid} "
+                f"pass_rate={pass_rate:.3f} live={len(live)}/{len(seq_rewards)}"
+            )
+            return keep
         kept_indices = zero_variance_filter(
             seq_rewards,
             [group.uid] * len(seq_rewards),
