@@ -358,6 +358,21 @@ def test_should_keep_group_pass_rate_band():
     assert keep(trainer, _group([1.0, 0.0, 0.0, 0.0], [[1], [1], [0], [0]]))
 
 
+def test_should_keep_group_pass_rate_band_counts_step_wise_trajectories():
+    keep = FullyAsyncRayPPOTrainer._should_keep_group
+    algo = SimpleNamespace(group_filter_pass_rate_low=0.05, group_filter_pass_rate_high=0.9,
+                           group_filter_pass_threshold=0.5, zero_variance_filter_tol=1e-6)
+    trainer = SimpleNamespace(cfg=SimpleNamespace(trainer=SimpleNamespace(algorithm=algo)))
+    # Two trajectories of three turns and one of two turns; only the last turn carries reward.
+    rewards = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    last = [False, False, True, False, False, True, False, True]
+    group = _group(rewards, [[1]] * 8)
+    group.generator_output["is_last_step"] = last
+    assert keep(trainer, group)  # pass rate 1/3, not 1/8
+    group.generator_output["rewards"] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 1.0]
+    assert not keep(trainer, group)  # 3/3 solved
+
+
 def test_should_keep_group_token_level_rewards():
     """Token-level rewards are collapsed to per-trajectory sequence rewards for the variance check."""
     keep = FullyAsyncRayPPOTrainer._should_keep_group

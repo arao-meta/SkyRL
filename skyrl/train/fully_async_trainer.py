@@ -869,7 +869,22 @@ class FullyAsyncRayPPOTrainer(RayPPOTrainer):
         high = getattr(algorithm, "group_filter_pass_rate_high", None)
         if low is not None or high is not None:
             masks = group.generator_output["loss_masks"]
-            live = [r for r, m in zip(seq_rewards, masks) if sum(m) > 0] if masks is not None else list(seq_rewards)
+            if masks is None:
+                masks = [[1]] * len(seq_rewards)
+            last = group.generator_output.get("is_last_step")
+            if last is not None:
+                # Step-wise trajectories: one sample per turn, the outcome reward on the last
+                # step. The pass rate is over trajectories (live if any turn trains).
+                trajectories, reward, alive = [], 0.0, False
+                for r, m, is_last in zip(seq_rewards, masks, last):
+                    alive = alive or sum(m) > 0
+                    reward = float(r)
+                    if is_last:
+                        trajectories.append((reward, alive))
+                        reward, alive = 0.0, False
+                seq_rewards = [r for r, _ in trajectories]
+                masks = [[1] if a else [0] for _, a in trajectories]
+            live = [r for r, m in zip(seq_rewards, masks) if sum(m) > 0]
             if len(live) <= 1:
                 # No group baseline is possible (every advantage is zero): with the band filter
                 # on, such groups (e.g. all rollouts failed before the policy acted) are dropped.
