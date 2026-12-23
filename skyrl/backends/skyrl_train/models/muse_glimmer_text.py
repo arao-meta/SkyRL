@@ -18,6 +18,7 @@ from typing import Optional
 import torch
 import torch.nn as nn
 from torch.utils.checkpoint import checkpoint
+from transformers.generation import GenerationMixin
 from transformers.modeling_outputs import CausalLMOutputWithPast
 from transformers.models.muse_glimmer.configuration_muse_glimmer import MuseGlimmerConfig
 from transformers.models.muse_glimmer.modeling_muse_glimmer import (
@@ -88,7 +89,7 @@ class GlimmerLogprobHead(nn.Linear):
         return out
 
 
-class MuseGlimmerTextOnlyForCausalLM(MuseGlimmerPreTrainedModel):
+class MuseGlimmerTextOnlyForCausalLM(MuseGlimmerPreTrainedModel, GenerationMixin):
     config_class = MuseGlimmerConfig
     base_model_prefix = "model"
     _no_split_modules = ["MuseGlimmerTextDecoderLayer"]
@@ -132,6 +133,10 @@ class MuseGlimmerTextOnlyForCausalLM(MuseGlimmerPreTrainedModel):
         use_cache: bool = False,
         **kwargs,
     ):
+        # PEFT's PeftModelForCausalLM.forward adds these for causal-LM heads; the text model
+        # takes none of them and this head computes log-probs itself.
+        for unused in ("labels", "return_dict", "output_attentions", "output_hidden_states"):
+            kwargs.pop(unused, None)
         outputs = self.model.language_model(
             input_ids=input_ids,
             attention_mask=attention_mask,
